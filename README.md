@@ -1,33 +1,75 @@
 # Launchboard
 
-**Launchboard** is a single-user Kanban project management workspace with a React/Vite frontend and a FastAPI + Google Gemini backend for AI board summaries.
+A full-stack Kanban project management workspace with drag-and-drop task organization, automatic browser persistence, and on-demand AI board summaries powered by Google Gemini.
 
-- **Public GitHub Repo:** *(add your repository URL after pushing)*
-- **Live Frontend URL:** *(pending Vercel deployment — see Production Deployment below)*
-- **Loom Demo:** *(pending recording — see 3–4 Minute Loom Outline below)*
+Launchboard opens directly into an interactive **Website Launch** board with zero sign-up required—designed to feel fast, uncluttered, and accessible across desktop and mobile.
 
 ---
 
-## Features
+## Key Features
 
-- **Workspace & Boards:** Opens straight to a seeded **Website Launch** board; create, rename, delete (when more than one board exists), and switch between multiple boards (`To Do`, `In Progress`, and `Done` created by default on new boards).
-- **Lists & Explicit Statuses:** Add custom lists with an explicit workflow status (`todo`, `in_progress`, `done`), rename lists while preserving their status, and delete empty lists.
-- **Cards & Drag-and-Drop:** Create, edit, delete, reorder, and move cards across lists (including empty lists) via `dnd-kit` pointer/keyboard drag handles or the card editor's **Move to list** control.
-- **AI Board Summary (Bonus Feature):** Computes exact status counts in Python and calls Google Gemini structured outputs (`google-genai`) via FastAPI `POST /api/summary` to generate **Completed**, **In progress**, and **Next steps** sections. Handles loading, empty boards, outdated summaries, timeouts, quota errors, and retries cleanly.
-
----
-
-## How Card Order and Persistence Work
-
-- **Source of Truth for Order:** The workspace models boards containing lists containing ordered `cards` arrays (`Board -> BoardList -> Card[]`). Each list's `cards` array is the single source of truth for display order and persistence.
-- **Shared Move Operation:** Both drag-and-drop and the card editor's **Move to list** dropdown call one shared `moveCardInLists` helper (`frontend/src/state/workspaceReducer.ts`) that removes the card ID from every list before inserting it at the target index, guaranteeing a moved card always appears exactly once. Cancelling a drag or dropping outside a valid target restores the pre-drag snapshot.
-- **Browser Persistence (`launchboard:v1`):** Workspace state is restored and validated from `localStorage` on load before enabling writes. Data persists **in the same browser**; no account or database is used. When the user clicks **Summarize board**, the frontend sends a JSON snapshot of the active board to the FastAPI backend (`POST /api/summary`), which returns the structured summary without storing board data.
+- **Multi-Board Workspace:** Switch between boards, create new boards (initialized with **To Do**, **In Progress**, and **Done** columns), rename boards, or delete boards when more than one exists.
+- **Custom Columns & Explicit Statuses:** Add lists mapped to `To Do`, `In Progress`, or `Done`, rename columns without losing their workflow status, and remove empty columns.
+- **Drag-and-Drop & Accessible Controls:** Reorder cards within a column or move them across columns (including empty ones) with `dnd-kit` pointer/keyboard drag handles, or use the **Move to list** selector inside the card editor dialog.
+- **Card Details:** Inline quick-add for fast capture plus an accessible modal editor for titles, descriptions, priorities (`Low`, `Medium`, `High`), and deletion.
+- **Automatic Local Persistence:** Saves boards, columns, and exact card order in browser `localStorage` (`launchboard:v1`), recovering gracefully if storage is unavailable or corrupted.
+- **AI Board Summary:** Generates a structured summary (**Completed**, **In progress**, and **Next steps**) alongside live workflow counts via a FastAPI + Google Gemini backend. Tracks board changes to flag outdated summaries and handles timeouts, rate limits, and retries cleanly.
 
 ---
 
-## Local Setup
+## Tech Stack
 
-### 1. Backend (`backend/`)
+- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS v4, `dnd-kit`, Lucide Icons, Vitest + React Testing Library
+- **Backend:** Python, FastAPI, Pydantic v2, Uvicorn, Google GenAI SDK (`google-genai`), Pytest
+
+---
+
+## Architecture & Engineering Notes
+
+- **Stateless AI Backend:** The React app owns board state and browser persistence. The FastAPI backend (`POST /api/summary`) is completely stateless—it only receives the active board snapshot when the user requests a summary, keeping the `GEMINI_API_KEY` strictly on the server.
+- **Deterministic Counts + Structured AI Output:** Card counts (`total`, `todo`, `in_progress`, `done`) are computed directly in Python from each column's explicit workflow status, while Gemini's JSON schema mode generates concise, traceable bullet points.
+- **Prompt & Request Guardrails:** Board text is framed strictly as untrusted data inside `<board_data>` tags, inputs are bounded by field length, list/card count, and raw request size limits (`128 KB`), and empty boards return zero counts immediately without calling Gemini.
+- **Duplicate-Free Card Moves:** Drag-and-drop and the editor's **Move to list** selector share one `moveCardInLists` reducer helper so a moved card always appears exactly once, and cancelled drags restore the pre-drag snapshot.
+
+---
+
+## Project Structure
+
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── main.py            # FastAPI routes (GET /health, POST /api/summary), CORS, size limits
+│   │   ├── schemas.py         # Pydantic validation, limits, and status count calculation
+│   │   ├── gemini_service.py  # Google Gemini structured output client and error mapping
+│   │   └── config.py          # Environment & CORS configuration
+│   ├── tests/                 # API, validation, and Gemini service unit tests
+│   ├── requirements.txt       # Production Python dependencies
+│   ├── requirements-dev.txt   # Development & test dependencies
+│   └── .env.example           # Backend environment template
+├── frontend/
+│   ├── src/
+│   │   ├── api/summary.ts     # Typed API client for POST /api/summary
+│   │   ├── components/        # Sidebar, Columns, Cards, Modals, AI Summary Panel
+│   │   ├── data/seed.ts       # Default "Website Launch" starter board
+│   │   ├── state/             # Workspace reducer and shared card move logic
+│   │   └── utils/storage.ts   # Versioned localStorage persistence
+│   ├── package.json
+│   └── .env.example           # Frontend environment template
+└── README.md
+```
+
+---
+
+## Getting Started Locally
+
+### Prerequisites
+
+- **Node.js** 20+ and **npm**
+- **Python** 3.11+
+- A **Google Gemini API key** from Google AI Studio (only required for AI summaries on non-empty boards)
+
+### 1. Run the Backend (`backend/`)
 
 ```powershell
 cd backend
@@ -36,29 +78,27 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Paste your Google AI Studio key into `backend/.env` (gitignored; see `backend/.env.example`):
+Create `backend/.env` from `backend/.env.example` and add your key:
 
 ```env
 GEMINI_API_KEY=your-gemini-api-key
-GEMINI_MODEL=
+GEMINI_MODEL=gemini-3.5-flash-lite
 CORS_ORIGINS=http://localhost:5173
 ```
 
-Start the FastAPI server from the repository root:
+Start the API server:
 
 ```powershell
+# From backend/
+.venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000
+
+# Or from the repository root
 backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 ```
 
-Or directly from `backend/` (without activating `.venv`):
+The API runs at `http://127.0.0.1:8000` (health check: `GET /health`, docs: `/docs`). See [backend/README.md](backend/README.md) for the full endpoint contract.
 
-```powershell
-.venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-See [backend/README.md](backend/README.md) for the full `GET /health` and `POST /api/summary` contract.
-
-### 2. Frontend (`frontend/`)
+### 2. Run the Frontend (`frontend/`)
 
 ```powershell
 cd frontend
@@ -66,15 +106,17 @@ npm install
 npm run dev
 ```
 
-Frontend runs at `http://localhost:5173` and reads `VITE_API_BASE_URL` (defaults to `http://localhost:8000`; see `frontend/.env.example`).
+Open `http://localhost:5173`. By default, the frontend calls `http://localhost:8000`; set `VITE_API_BASE_URL` in `frontend/.env` to point elsewhere.
 
-### Checks
+---
+
+## Running Tests & Checks
 
 ```powershell
-# Backend tests
+# Backend tests (pytest)
 backend\.venv\Scripts\python.exe -m pytest -v backend/tests -c backend/pytest.ini
 
-# Frontend build, lint, and tests
+# Frontend typecheck/build, lint, and tests
 npm --prefix frontend run build
 npm --prefix frontend run lint
 npm --prefix frontend test
@@ -84,61 +126,28 @@ npm --prefix frontend test
 
 ## Environment Variables
 
-### Backend (`backend/.env` / Render)
-
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `GEMINI_API_KEY` | Yes (for non-empty summaries) | *(none)* | Google Gemini API key. Kept server-side only; never exposed to `VITE_*` or frontend files. |
-| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Override if your API project uses another model (e.g. `gemini-3.6-flash` or `gemini-3.8-flash`). |
-| `CORS_ORIGINS` | Yes (in prod) | `http://localhost:5173` | Comma-separated exact frontend origins, e.g. `http://localhost:5173,https://launchboard.vercel.app`. |
-| `GEMINI_TIMEOUT_SECONDS` | No | `15.0` | Provider request timeout in seconds. |
-
-### Frontend (`frontend/.env` / Vercel)
-
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `VITE_API_BASE_URL` | Yes (in prod) | `http://localhost:8000` | Origin of the FastAPI backend (set to your Render URL before running the Vercel production build). |
+| Service | Variable | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| Backend | `GEMINI_API_KEY` | Yes (for AI summary) | — | Google Gemini API key (server-side only) |
+| Backend | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model ID used for summaries |
+| Backend | `CORS_ORIGINS` | Yes (in prod) | `http://localhost:5173` | Comma-separated allowed frontend origins |
+| Backend | `GEMINI_TIMEOUT_SECONDS` | No | `15.0` | Timeout for Gemini API requests |
+| Frontend | `VITE_API_BASE_URL` | Yes (in prod) | `http://localhost:8000` | Base URL of the FastAPI backend |
 
 ---
 
-## Production Deployment (Free, No Credit Card)
+## Deployment
 
-Both hosts below support free tiers without requiring a credit card:
+This monorepo deploys cleanly across **Render** (backend) and **Vercel** (frontend):
 
-### 1. Deploy Backend on Render (Free Web Service)
-
-Create the service manually via **Render Dashboard → New → Web Service** (selecting the **Free** instance plan avoids blueprint billing prompts):
-
-- **Root Directory:** `backend`
-- **Runtime:** Python 3
-- **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- **Health Check Path:** `/health`
-- **Environment Variables:**
-  - `GEMINI_API_KEY` = your Gemini API key
-  - `GEMINI_MODEL` = *(optional, defaults to `gemini-3.5-flash-lite`)*
-  - `CORS_ORIGINS` = your exact Vercel production URL (e.g. `https://your-launchboard.vercel.app`)
-
-*(Note: Render Free Web Services sleep after 15 minutes of inactivity and take ~30–60 seconds on the first cold-start request.)*
-
-### 2. Deploy Frontend on Vercel (Hobby Plan)
-
-Import the same GitHub repository in **Vercel → Add New Project**:
-
-- **Root Directory:** `frontend`
-- **Framework Preset:** `Vite`
-- **Build Command:** `npm run build`
-- **Output Directory:** `dist`
-- **Environment Variables** *(set before building)*:
-  - `VITE_API_BASE_URL` = your Render backend URL (e.g. `https://launchboard-api.onrender.com`)
-
-After Vercel gives you the live `https://...vercel.app` URL, update `CORS_ORIGINS` on Render to include that exact origin (no trailing slash) and redeploy/restart the Render service if needed.
-
----
-
-## 3–4 Minute Loom Demo Outline
-
-1. **Intro & Live Board (0:00–0:45):** Open the live Vercel URL straight to the seeded **Website Launch** board (`To Do`, `In Progress`, `Done`). Briefly point out the workspace layout, status indicators, and local browser persistence.
-2. **Create, Move & Persistence Check (0:45–1:45):** Create a new card titled **Verify analytics events** in **To Do**, open its editor to add a description/priority, drag it (or move it via **Move to list**) into **In Progress**, and refresh the browser to prove the card details, list membership, and exact order persist in `localStorage`.
-3. **AI Board Summary (1:45–2:30):** Click **Summarize board** to trigger the live FastAPI + Gemini summary, showing deterministic status counts alongside **Completed**, **In progress**, and **Next steps**. Point out that moving a card marks the summary outdated until refreshed.
-4. **Architecture Walkthrough & Next Step (2:30–3:30):** Briefly show `moveCardInLists` in `frontend/src/state/workspaceReducer.ts` (one shared move helper for both drag-and-drop and the keyboard-accessible editor) and `POST /api/summary` in `backend/app/main.py` (Python counts + Gemini structured output + server-side API key). Close by noting that replacing `localStorage` with a database would enable cross-device sync and multi-user boards.
+- **Backend (Render Web Service):**
+  - Root Directory: `backend`
+  - Build Command: `pip install -r requirements.txt`
+  - Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+  - Health Check Path: `/health`
+  - Env Vars: `GEMINI_API_KEY`, `GEMINI_MODEL`, `CORS_ORIGINS`
+- **Frontend (Vercel Vite Project):**
+  - Root Directory: `frontend`
+  - Build Command: `npm run build`
+  - Output Directory: `dist`
+  - Env Vars: `VITE_API_BASE_URL` (set to your deployed backend URL)
