@@ -362,3 +362,45 @@ def test_mocked_gemini_client_end_to_end():
         "in_progress": ["Connect the contact form and verify submissions reach the inbox."],
         "next_steps": [],
     }
+
+
+def test_malformed_json_and_http_errors_return_predictable_json():
+    app = create_app(_make_settings())
+    client = TestClient(app)
+
+    bad_json = client.post(
+        "/api/summary",
+        content="{not valid json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert bad_json.status_code == 422
+    assert bad_json.json()["error"] == "invalid_json"
+
+    not_found = client.get("/does-not-exist")
+    assert not_found.status_code == 404
+    assert not_found.json()["error"] == "not_found"
+
+    wrong_method = client.get("/api/summary")
+    assert wrong_method.status_code == 405
+    assert wrong_method.json()["error"] == "method_not_allowed"
+
+
+def test_unhandled_exception_returns_safe_500_with_cors():
+    class CrashingSummarizer:
+        async def summarize(self, _board, _counts):
+            raise RuntimeError("secret-db-or-key-detail")
+
+    app = create_app(_make_settings(gemini_api_key="test-key"))
+    app.dependency_overrides[get_summarizer] = lambda: CrashingSummarizer()
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/summary",
+        json=_sample_board_payload(),
+        headers={"Origin": "http://localhost:5173"},
+    )
+
+    assert response.status_code == 500
+    assert response.json()["error"] == "internal_server_error"
+    assert "secret-db-or-key-detail" not in response.text
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"

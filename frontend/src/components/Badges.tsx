@@ -1,26 +1,20 @@
 import type { CardPriority, WorkflowStatus } from '../types/workspace'
 
-const STATUS_STYLES: Record<
+const STATUS_DOT_STYLES: Record<
   WorkflowStatus,
-  { label: string; bg: string; text: string; dot: string }
+  { label: string; dot: string }
 > = {
   todo: {
     label: 'To Do',
-    bg: 'bg-[#E2E9E1]',
-    text: 'text-[#394A40]',
-    dot: 'bg-[#52645A]',
+    dot: 'bg-[#7F8C84]',
   },
   in_progress: {
     label: 'In Progress',
-    bg: 'bg-[#F9EBCB]',
-    text: 'text-[#704B0D]',
-    dot: 'bg-[#9A6B16]',
+    dot: 'bg-[#E5A01D]',
   },
   done: {
     label: 'Done',
-    bg: 'bg-[#DCEEE2]',
-    text: 'text-[#23563E]',
-    dot: 'bg-[#24624F]',
+    dot: 'bg-[#22A954]',
   },
 }
 
@@ -38,21 +32,19 @@ const PRIORITY_STYLES: Record<
   },
   low: {
     label: 'Low',
-    className: 'bg-[#E6EDE6] text-[#3F5347]',
+    className: 'bg-[#DCEEE2] text-[#23563E]',
   },
 }
 
-export function StatusBadge({ status }: { status: WorkflowStatus }) {
-  const style = STATUS_STYLES[status]
+export function StatusDot({ status }: { status: WorkflowStatus }) {
+  const style = STATUS_DOT_STYLES[status]
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium tracking-wide ${style.bg} ${style.text}`}
-    >
+    <span className="inline-flex shrink-0 items-center">
       <span
-        className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+        className={`h-2.5 w-2.5 rounded-full ${style.dot}`}
         aria-hidden="true"
       />
-      <span>{style.label}</span>
+      <span className="sr-only">Status: {style.label}</span>
     </span>
   )
 }

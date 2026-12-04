@@ -4,6 +4,18 @@ import type {
   SummaryResponse,
 } from '../types/workspace'
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 25_000
+
+const FALLBACK_STATUS_MESSAGES: Record<number, string> = {
+  413: 'This board is too large to summarize at once. Try shortening long descriptions or splitting cards across boards.',
+  422: 'Some board fields could not be validated. Check for blank titles or oversized boards.',
+  429: 'AI summary quota or rate limit was reached. Please wait a moment and try again.',
+  500: 'The summary server hit an unexpected error. Please try again.',
+  502: 'The AI summary provider returned an invalid or unavailable response. Please try again.',
+  503: 'The summary service is currently unavailable or not configured.',
+  504: 'The AI summary request timed out. Please try again.',
+}
+
 export class SummaryApiError extends Error {
   readonly status: number
   readonly code: string
@@ -47,10 +59,16 @@ function isSummaryResponse(value: unknown): value is SummaryResponse {
 
 export async function summarizeBoard(
   board: Board,
-  options?: { signal?: AbortSignal; fetcher?: typeof fetch; baseUrl?: string },
+  options?: {
+    signal?: AbortSignal
+    fetcher?: typeof fetch
+    baseUrl?: string
+    timeoutMs?: number
+  },
 ): Promise<SummaryResponse> {
   const fetcher = options?.fetcher ?? fetch
   const baseUrl = (options?.baseUrl ?? getApiBaseUrl()).replace(/\/+$/, '')
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
 
   const requestBody = {
     board: {
@@ -70,22 +88,50 @@ export async function summarizeBoard(
     },
   }
 
+  const timeoutController = new AbortController()
+  let timedOut = false
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true
+    timeoutController.abort()
+  }, timeoutMs)
+
+  const handleExternalAbort = () => timeoutController.abort()
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      window.clearTimeout(timeoutId)
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    options.signal.addEventListener('abort', handleExternalAbort, { once: true })
+  }
+
   let response: Response
   try {
     response = await fetcher(`${baseUrl}/api/summary`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
-      signal: options?.signal,
+      signal: timeoutController.signal,
     })
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (timedOut) {
+      throw new SummaryApiError(
+        'The summary request timed out. If the backend server is waking up, please wait a moment and try again.',
+        { status: 504, code: 'request_timeout' },
+      )
+    }
+    if (
+      options?.signal?.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError')
+    ) {
       throw error
     }
     throw new SummaryApiError(
       'Unable to reach the summary service. Check that the backend server is running and try again.',
       { status: 0, code: 'network_error' },
     )
+  } finally {
+    window.clearTimeout(timeoutId)
+    options?.signal?.removeEventListener('abort', handleExternalAbort)
   }
 
   let payload: unknown = null
@@ -97,14 +143,13 @@ export async function summarizeBoard(
 
   if (!response.ok) {
     const errPayload = (payload ?? {}) as SummaryErrorPayload
-    throw new SummaryApiError(
-      errPayload.detail ||
-        `Summary request failed with status ${response.status}.`,
-      {
-        status: response.status,
-        code: errPayload.error || 'summary_failed',
-      },
-    )
+    const fallbackMessage =
+      FALLBACK_STATUS_MESSAGES[response.status] ??
+      `Summary request failed with status ${response.status}.`
+    throw new SummaryApiError(errPayload.detail || fallbackMessage, {
+      status: response.status,
+      code: errPayload.error || `http_${response.status}`,
+    })
   }
 
   if (!isSummaryResponse(payload)) {

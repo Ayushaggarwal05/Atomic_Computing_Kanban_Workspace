@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 
 from app.config import Settings, load_settings
 from app.gemini_service import GeminiBoardSummarizer, SummaryServiceError
@@ -26,9 +29,14 @@ def get_settings() -> Settings:
     return load_settings()
 
 
-def get_summarizer(settings: Settings = Depends(get_settings)) -> GeminiBoardSummarizer:
-    """FastAPI dependency constructing the board summarizer."""
+@lru_cache(maxsize=4)
+def _cached_summarizer(settings: Settings) -> GeminiBoardSummarizer:
     return GeminiBoardSummarizer(settings=settings)
+
+
+def get_summarizer(settings: Settings = Depends(get_settings)) -> GeminiBoardSummarizer:
+    """FastAPI dependency returning a cached board summarizer per settings."""
+    return _cached_summarizer(settings)
 
 
 def _format_validation_error(exc: RequestValidationError) -> tuple[str, str]:
@@ -38,6 +46,10 @@ def _format_validation_error(exc: RequestValidationError) -> tuple[str, str]:
         return "validation_error", "Invalid request payload."
 
     first = errors[0]
+    error_type = str(first.get("type", ""))
+    if error_type == "json_invalid":
+        return "invalid_json", "Request body must be valid JSON."
+
     location = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
     message = str(first.get("msg", "Invalid value.")).removeprefix("Value error, ")
 
@@ -57,14 +69,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Launchboard API",
         version="1.0.0",
         description="AI board summary backend for the Launchboard Kanban app.",
-    )
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(initial_settings.cors_origins),
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type"],
     )
 
     if settings is not None:
@@ -97,7 +101,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
 
         if request.method == "POST":
-            body = await request.body()
+            try:
+                body = await request.body()
+            except ClientDisconnect:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "client_disconnected",
+                        "detail": "Request closed before the board payload finished uploading.",
+                    },
+                )
             if len(body) > max_bytes:
                 return JSONResponse(
                     status_code=413,
@@ -110,7 +123,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     },
                 )
 
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            logger.error(
+                "Unhandled error while serving %s (%s)",
+                request.url.path,
+                exc.__class__.__name__,
+            )
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "error": "internal_server_error",
+                    "detail": "An unexpected server error occurred. Please try again.",
+                },
+            )
+
+    # Register CORS last so it wraps all middleware and error responses.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(initial_settings.cors_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type"],
+    )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        _request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        code_map = {
+            400: "bad_request",
+            404: "not_found",
+            405: "method_not_allowed",
+            413: "payload_too_large",
+        }
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": code_map.get(exc.status_code, "http_error"),
+                "detail": str(exc.detail) if exc.detail else "Request failed.",
+            },
+        )
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

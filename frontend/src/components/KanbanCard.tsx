@@ -20,17 +20,17 @@ export function KanbanCardBody({
 }: KanbanCardBodyProps) {
   return (
     <div
-      className={`group flex items-start gap-2 rounded-xl border bg-white p-3 transition-shadow ${
+      className={`group flex items-start gap-2 rounded-xl border bg-white p-3.5 transition-shadow ${
         isOverlay
           ? 'border-[#24624F]/40 shadow-2xl ring-2 ring-[#24624F]/20'
-          : 'border-[#DCE4DB] shadow-xs hover:border-[#C2D0C2] hover:shadow-sm'
+          : 'border-[#DCE4DB] shadow-[0_1px_2px_rgba(23,39,32,0.05)] hover:border-[#C2D0C2] hover:shadow-sm'
       }`}
     >
       <button
         type="button"
         {...dragHandleProps}
         aria-label={`Drag ${card.title}`}
-        className="mt-0.5 shrink-0 cursor-grab rounded-md p-1 text-[#7D8F84] transition-colors hover:bg-[#EDF1EC] hover:text-[#172720] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F] active:cursor-grabbing"
+        className="mt-0.5 shrink-0 cursor-grab rounded-md p-0.5 text-[#9AA9A0] transition-colors hover:bg-[#EDF1EC] hover:text-[#172720] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F] active:cursor-grabbing"
       >
         <GripVertical className="h-4 w-4" aria-hidden="true" />
       </button>
@@ -41,7 +41,7 @@ export function KanbanCardBody({
         aria-label={`Edit card ${card.title}`}
         className="min-w-0 flex-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F]"
       >
-        <div className="text-sm font-medium leading-snug text-[#172720] break-words">
+        <div className="text-[14px] font-semibold leading-snug text-[#172720] break-words">
           {card.title}
         </div>
         {card.priority ? (
@@ -88,7 +88,7 @@ export function KanbanCard({ card, listId, onOpen }: KanbanCardProps) {
         ref={setNodeRef}
         style={style}
         aria-hidden="true"
-        className="min-h-[58px] rounded-xl border-2 border-dashed border-[#24624F]/55 bg-[#DCEEE2]/50"
+        className="min-h-[64px] rounded-xl border-2 border-dashed border-[#24624F]/55 bg-[#DCEEE2]/50"
       />
     )
   }

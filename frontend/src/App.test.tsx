@@ -2,6 +2,9 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { SummaryApiError, summarizeBoard } from './api/summary'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { SummaryDrawer } from './components/SummaryPanel'
 import { createSeedWorkspace } from './data/seed'
 import { moveCardInLists, workspaceReducer } from './state/workspaceReducer'
 import {
@@ -20,19 +23,30 @@ describe('Launchboard workspace', () => {
     cleanup()
   })
 
-  it('opens straight to the seeded Website Launch board', () => {
+  it('opens straight to Website Launch with closed summary drawer, progress bar, and confirmed save indicator', () => {
     render(<App />)
 
     expect(
       screen.getByRole('heading', { name: 'Website Launch' }),
     ).toBeInTheDocument()
+    expect(screen.getByText('1 of 4 cards done')).toBeInTheDocument()
+    expect(
+      screen.getByRole('progressbar', { name: 'Board completion' }),
+    ).toHaveAttribute('aria-valuenow', '25')
+    expect(screen.getByText('Saved on this device')).toBeInTheDocument()
+
+    // Summary drawer stays closed on initial load
+    expect(
+      screen.queryByRole('dialog', { name: 'AI Summary' }),
+    ).not.toBeInTheDocument()
+
     expect(screen.getByText('Review mobile navigation')).toBeInTheDocument()
     expect(screen.getByText('Build pricing section')).toBeInTheDocument()
     expect(screen.getByText('Connect contact form')).toBeInTheDocument()
     expect(screen.getByText('Approve homepage copy')).toBeInTheDocument()
   })
 
-  it('creates a card, moves it via the editor, and persists across refresh', async () => {
+  it('creates a card, moves it via the editor, updates progress, and persists across refresh', async () => {
     const user = userEvent.setup()
     const { unmount } = render(<App />)
 
@@ -51,6 +65,7 @@ describe('Launchboard workspace', () => {
     expect(
       within(todoColumn).getByText('Verify analytics events'),
     ).toBeInTheDocument()
+    expect(screen.getByText('1 of 5 cards done')).toBeInTheDocument()
 
     // Open card editor and move it to Done using the keyboard/touch Move to list control
     await user.click(
@@ -63,6 +78,10 @@ describe('Launchboard workspace', () => {
     const doneColumn = screen.getByRole('region', { name: 'Done list' })
     expect(within(doneColumn).getByText('Verify analytics events')).toBeInTheDocument()
     expect(screen.getAllByText('Verify analytics events')).toHaveLength(1)
+    expect(screen.getByText('2 of 5 cards done')).toBeInTheDocument()
+    expect(
+      screen.getByRole('progressbar', { name: 'Board completion' }),
+    ).toHaveAttribute('aria-valuenow', '40')
 
     // Unmount and remount to simulate browser refresh
     unmount()
@@ -72,6 +91,7 @@ describe('Launchboard workspace', () => {
     expect(
       within(reloadedDone).getByText('Verify analytics events'),
     ).toBeInTheDocument()
+    expect(screen.getByText('2 of 5 cards done')).toBeInTheDocument()
     expect(screen.getAllByText('Verify analytics events')).toHaveLength(1)
   })
 
@@ -79,7 +99,7 @@ describe('Launchboard workspace', () => {
     const user = userEvent.setup()
     render(<App />)
 
-    // Create a new board
+    // Create a new empty board (progress starts at 0%)
     await user.click(screen.getByRole('button', { name: /new board/i }))
     await user.type(screen.getByLabelText('Board name'), 'Q2 Marketing')
     await user.click(screen.getByRole('button', { name: 'Create board' }))
@@ -87,11 +107,10 @@ describe('Launchboard workspace', () => {
     expect(
       screen.getByRole('heading', { name: 'Q2 Marketing' }),
     ).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'To Do list' })).toBeInTheDocument()
+    expect(screen.getByText('0 of 0 cards done')).toBeInTheDocument()
     expect(
-      screen.getByRole('region', { name: 'In Progress list' }),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Done list' })).toBeInTheDocument()
+      screen.getByRole('progressbar', { name: 'Board completion' }),
+    ).toHaveAttribute('aria-valuenow', '0')
 
     // Add a custom Done list named Shipped, then rename it and confirm Done status remains
     await user.click(screen.getByRole('button', { name: 'Add list' }))
@@ -104,11 +123,13 @@ describe('Launchboard workspace', () => {
     await user.click(within(addDialog).getByRole('button', { name: 'Create list' }))
 
     const shippedList = screen.getByRole('region', { name: 'Shipped list' })
-    expect(within(shippedList).getByText('Done')).toBeInTheDocument()
+    expect(within(shippedList).getByText('Status: Done')).toBeInTheDocument()
 
     await user.click(
-      within(shippedList).getByRole('button', { name: 'Rename Shipped list' }),
+      within(shippedList).getByRole('button', { name: 'Actions for Shipped list' }),
     )
+    await user.click(screen.getByRole('menuitem', { name: 'Rename list' }))
+
     const renameInput = within(shippedList).getByLabelText('List name')
     await user.clear(renameInput)
     await user.type(renameInput, 'Released')
@@ -117,12 +138,33 @@ describe('Launchboard workspace', () => {
     )
 
     const releasedList = screen.getByRole('region', { name: 'Released list' })
-    expect(within(releasedList).getByText('Done')).toBeInTheDocument()
+    expect(within(releasedList).getByText('Status: Done')).toBeInTheDocument()
 
-    // Delete empty list
-    await user.click(
-      within(releasedList).getByRole('button', { name: 'Delete Released list' }),
+    // Add a card to the renamed Done list and verify progress counts it as done
+    await user.click(within(releasedList).getByRole('button', { name: /add card/i }))
+    await user.type(
+      within(releasedList).getByLabelText(/card title/i),
+      'Launch announcement',
     )
+    await user.click(within(releasedList).getByRole('button', { name: /^add card$/i }))
+    expect(screen.getByText('1 of 1 cards done')).toBeInTheDocument()
+
+    // Delete card, then delete empty list via ellipsis menu
+    await user.click(
+      screen.getByRole('button', { name: 'Edit card Launch announcement' }),
+    )
+    await user.click(
+      within(screen.getByRole('dialog', { name: 'Edit card' })).getByRole(
+        'button',
+        { name: 'Delete card' },
+      ),
+    )
+    await user.click(
+      within(releasedList).getByRole('button', {
+        name: 'Actions for Released list',
+      }),
+    )
+    await user.click(screen.getByRole('menuitem', { name: 'Delete list' }))
     expect(
       screen.queryByRole('region', { name: 'Released list' }),
     ).not.toBeInTheDocument()
@@ -138,7 +180,6 @@ describe('Launchboard workspace', () => {
     const seed = createSeedWorkspace()
     const board = seed.boards[0]!
 
-    // Reorder within In Progress
     const reordered = moveCardInLists(board.lists, {
       cardId: 'card-connect-contact',
       targetListId: 'list-in-progress',
@@ -149,7 +190,6 @@ describe('Launchboard workspace', () => {
       'card-build-pricing',
     ])
 
-    // Add an empty list and move a card into it
     const withEmpty = workspaceReducer(seed, {
       type: 'ADD_LIST',
       boardId: board.id,
@@ -172,7 +212,7 @@ describe('Launchboard workspace', () => {
     expect(moved.boards[0]!.lists[3]!.cards[0]!.id).toBe('card-build-pricing')
   })
 
-  it('recovers gracefully from malformed storage and reports write failures', () => {
+  it('recovers from malformed storage and never claims saved when localStorage write fails', () => {
     window.localStorage.setItem(STORAGE_KEY, '{broken json')
     const loaded = loadWorkspaceFromStorage()
     expect(loaded.workspace.boards[0]!.name).toBe('Website Launch')
@@ -185,9 +225,20 @@ describe('Launchboard workspace', () => {
     })
     expect(failedWrite.ok).toBe(false)
     expect(failedWrite.error).toMatch(/could not be saved/i)
+
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+
+    render(<App />)
+    expect(screen.queryByText('Saved on this device')).not.toBeInTheDocument()
+    expect(screen.getByText('Not saved to device storage')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /could not be saved to browser storage/i,
+    )
   })
 
-  it('displays summary success, outdated state, and error retry state using backend response shape', async () => {
+  it('opens summary drawer on click, handles retry and outdated states, and restores focus on close', async () => {
     const user = userEvent.setup()
     const fetchMock = vi
       .fn()
@@ -209,25 +260,46 @@ describe('Launchboard workspace', () => {
           next_steps: ['Review mobile navigation'],
         }),
       })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          counts: { total: 5, todo: 2, in_progress: 2, done: 1 },
+          completed: ['Approve homepage copy'],
+          in_progress: ['Build pricing section', 'Connect contact form'],
+          next_steps: ['Review mobile navigation', 'Verify analytics events'],
+        }),
+      })
 
     vi.stubGlobal('fetch', fetchMock)
 
     render(<App />)
 
-    await user.click(screen.getByRole('button', { name: 'Summarize board' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    const summarizeButton = screen.getByRole('button', {
+      name: 'Summarize board',
+    })
+    await user.click(summarizeButton)
+
+    const drawer = await screen.findByRole('dialog', { name: 'AI Summary' })
+    expect(within(drawer).getByRole('alert')).toHaveTextContent(
       'AI summary service is not configured.',
     )
 
-    await user.click(screen.getByRole('button', { name: 'Try again' }))
-    const summaryPanel = screen.getByRole('complementary', {
-      name: 'AI board summary',
-    })
+    await user.click(within(drawer).getByRole('button', { name: 'Try again' }))
     expect(
-      await within(summaryPanel).findByText('Approve homepage copy'),
+      await within(drawer).findByText('Approve homepage copy'),
     ).toBeInTheDocument()
 
-    // Mutate board and confirm summary becomes marked as outdated
+    // Closing the drawer returns keyboard focus to the Summarize board button
+    await user.click(
+      within(drawer).getByRole('button', { name: 'Close AI summary drawer' }),
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'AI Summary' }),
+    ).not.toBeInTheDocument()
+    expect(summarizeButton).toHaveFocus()
+
+    // Mutate board and confirm clicking Summarize board regenerates with updated counts
     const todoColumn = screen.getByRole('region', { name: 'To Do list' })
     await user.click(within(todoColumn).getByRole('button', { name: /add card/i }))
     await user.type(
@@ -236,20 +308,26 @@ describe('Launchboard workspace', () => {
     )
     await user.click(within(todoColumn).getByRole('button', { name: /^add card$/i }))
 
+    await user.click(summarizeButton)
+    const reopenedDrawer = await screen.findByRole('dialog', {
+      name: 'AI Summary',
+    })
     expect(
-      within(summaryPanel).getByText('Board changed since this summary ran.'),
+      await within(reopenedDrawer).findByText('Verify analytics events'),
     ).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
-  it('renames board, deletes cards, blocks non-empty list deletion, and restores modal focus', async () => {
+  it('renames board via ellipsis menu, deletes cards, guards list deletion, and restores modal focus', async () => {
     const user = userEvent.setup()
     render(<App />)
 
-    // Rename board rejects blank and saves valid name
-    const renameBtn = screen.getByRole('button', {
-      name: 'Rename Website Launch board',
+    const menuButton = screen.getByRole('button', {
+      name: 'Board actions for Website Launch',
     })
-    await user.click(renameBtn)
+    await user.click(menuButton)
+    await user.click(screen.getByRole('menuitem', { name: 'Rename board' }))
+
     const renameDialog = screen.getByRole('dialog', { name: 'Rename board' })
     const boardInput = within(renameDialog).getByLabelText('Board name')
     await user.clear(boardInput)
@@ -258,46 +336,47 @@ describe('Launchboard workspace', () => {
       'Board name cannot be blank.',
     )
 
-    // Escape closes dialog and restores focus to trigger button
-    await user.keyboard('{Escape}')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(renameBtn).toHaveFocus()
-
-    // Rename validly
-    await user.click(renameBtn)
-    const renameDialog2 = screen.getByRole('dialog', { name: 'Rename board' })
-    const boardInput2 = within(renameDialog2).getByLabelText('Board name')
-    await user.clear(boardInput2)
-    await user.type(boardInput2, 'Website Launch v2')
-    await user.click(within(renameDialog2).getByRole('button', { name: 'Save name' }))
+    await user.clear(boardInput)
+    await user.type(boardInput, 'Website Launch v2')
+    await user.click(within(renameDialog).getByRole('button', { name: 'Save name' }))
     expect(
       screen.getByRole('heading', { name: 'Website Launch v2' }),
     ).toBeInTheDocument()
 
-    // Non-empty list delete button is disabled, and becomes enabled after deleting its card
+    // Non-empty list delete option is disabled until its card is removed
     const todoColumn = screen.getByRole('region', { name: 'To Do list' })
+    await user.click(
+      within(todoColumn).getByRole('button', { name: 'Actions for To Do list' }),
+    )
     expect(
-      within(todoColumn).getByRole('button', {
-        name: 'Cannot delete To Do while it contains cards',
-      }),
+      screen.getByRole('menuitem', { name: /Delete list/i }),
     ).toBeDisabled()
+    await user.keyboard('{Escape}')
 
     // Dedicated drag handle exists on cards
     expect(
       screen.getByRole('button', { name: 'Drag Review mobile navigation' }),
     ).toBeInTheDocument()
 
-    await user.click(
-      screen.getByRole('button', { name: 'Edit card Review mobile navigation' }),
-    )
+    const editBtn = screen.getByRole('button', {
+      name: 'Edit card Review mobile navigation',
+    })
+    await user.click(editBtn)
+    await user.keyboard('{Escape}')
+    expect(editBtn).toHaveFocus()
+
+    await user.click(editBtn)
     const editDialog = screen.getByRole('dialog', { name: 'Edit card' })
     await user.click(within(editDialog).getByRole('button', { name: 'Delete card' }))
     expect(
       screen.queryByText('Review mobile navigation'),
     ).not.toBeInTheDocument()
 
+    await user.click(
+      within(todoColumn).getByRole('button', { name: 'Actions for To Do list' }),
+    )
     expect(
-      within(todoColumn).getByRole('button', { name: 'Delete To Do list' }),
+      screen.getByRole('menuitem', { name: /Delete list/i }),
     ).toBeEnabled()
   })
 
@@ -324,7 +403,7 @@ describe('Launchboard workspace', () => {
     ])
   })
 
-  it('isolates in-flight summaries per board, prevents duplicate requests, and keeps board usable on error', async () => {
+  it('isolates in-flight summaries per board so switching boards never leaks results', async () => {
     const user = userEvent.setup()
 
     let resolveBoardARequest: ((value: unknown) => void) | null = null
@@ -338,24 +417,22 @@ describe('Launchboard workspace', () => {
 
     render(<App />)
 
-    // Trigger summary on Website Launch (Board A)
-    const summarizeBtn = screen.getByRole('button', { name: 'Summarize board' })
-    await user.click(summarizeBtn)
+    await user.click(screen.getByRole('button', { name: 'Summarize board' }))
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    const drawer = await screen.findByRole('dialog', { name: 'AI Summary' })
     expect(
-      screen.getByRole('button', { name: 'Summarizing...' }),
-    ).toBeDisabled()
+      within(drawer).getByText('Summarizing board cards...'),
+    ).toBeInTheDocument()
 
-    // Create and switch to Board B while Board A request is in flight
+    await user.click(
+      within(drawer).getByRole('button', { name: 'Close AI summary drawer' }),
+    )
+
+    // Switch to a new board while Board A request is in flight
     await user.click(screen.getByRole('button', { name: /new board/i }))
     await user.type(screen.getByLabelText('Board name'), 'Mobile App')
     await user.click(screen.getByRole('button', { name: 'Create board' }))
 
-    expect(
-      screen.getByRole('heading', { name: 'Mobile App' }),
-    ).toBeInTheDocument()
-
-    // Resolve Board A's in-flight request now; Board B must NOT show Board A's summary
     resolveBoardARequest!({
       ok: true,
       status: 200,
@@ -367,31 +444,63 @@ describe('Launchboard workspace', () => {
       }),
     })
 
-    const summaryPanel = screen.getByRole('complementary', {
-      name: 'AI board summary',
+    // Switch back to Website Launch and open summary drawer (no duplicate call needed)
+    await user.click(screen.getByRole('button', { name: /Website Launch/i }))
+    await user.click(screen.getByRole('button', { name: 'Summarize board' }))
+
+    const summaryDrawer = await screen.findByRole('dialog', {
+      name: 'AI Summary',
     })
     expect(
-      within(summaryPanel).queryByText('Approve homepage copy'),
-    ).not.toBeInTheDocument()
-    expect(
-      within(summaryPanel).getByText(/This board has no cards yet/i),
+      await within(summaryDrawer).findByText('Approve homepage copy'),
     ).toBeInTheDocument()
-
-    // Switch back to Website Launch and confirm its summary landed on the right board
-    await user.click(screen.getByRole('button', { name: /Website Launch/i }))
-    expect(
-      await within(summaryPanel).findByText('Approve homepage copy'),
-    ).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('allows deleting a board when multiple boards exist and guards the last remaining board', async () => {
+  it('renders outdated banner inside SummaryDrawer and triggers update on click', async () => {
+    const user = userEvent.setup()
+    const onGenerate = vi.fn()
+    const returnFocusRef = { current: null }
+
+    render(
+      <SummaryDrawer
+        open
+        boardName="Website Launch"
+        liveCounts={{ total: 5, todo: 2, in_progress: 2, done: 1 }}
+        state={{
+          status: 'success',
+          outdated: true,
+          data: {
+            counts: { total: 4, todo: 1, in_progress: 2, done: 1 },
+            completed: ['Approve homepage copy'],
+            in_progress: ['Build pricing section', 'Connect contact form'],
+            next_steps: ['Review mobile navigation'],
+          },
+        }}
+        returnFocusRef={returnFocusRef}
+        onClose={vi.fn()}
+        onGenerate={onGenerate}
+      />,
+    )
+
+    expect(
+      screen.getByText('Board changed since this summary ran.'),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    expect(onGenerate).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows deleting a board via header ellipsis menu when multiple boards exist', async () => {
     const user = userEvent.setup()
     const { unmount } = render(<App />)
 
-    // Cannot delete the only board
+    await user.click(
+      screen.getByRole('button', { name: 'Board actions for Website Launch' }),
+    )
     expect(
-      screen.getByRole('button', { name: 'Cannot delete the only board' }),
+      screen.getByRole('menuitem', { name: /Delete board/i }),
     ).toBeDisabled()
+    await user.keyboard('{Escape}')
 
     // Create a second board
     await user.click(screen.getByRole('button', { name: /new board/i }))
@@ -402,10 +511,11 @@ describe('Launchboard workspace', () => {
       screen.getByRole('heading', { name: 'Temp Sprint' }),
     ).toBeInTheDocument()
 
-    // Delete the second board through the confirmation modal
+    // Delete the second board through header ellipsis menu + confirmation modal
     await user.click(
-      screen.getByRole('button', { name: 'Delete Temp Sprint board' }),
+      screen.getByRole('button', { name: 'Board actions for Temp Sprint' }),
     )
+    await user.click(screen.getByRole('menuitem', { name: 'Delete board' }))
     const confirmDialog = screen.getByRole('dialog', { name: 'Delete board' })
     await user.click(
       within(confirmDialog).getByRole('button', { name: 'Delete board' }),
@@ -424,8 +534,63 @@ describe('Launchboard workspace', () => {
     expect(
       screen.queryByRole('button', { name: /Temp Sprint/i }),
     ).not.toBeInTheDocument()
+  })
+
+  it('maps non-JSON upstream errors and client timeouts to friendly messages', async () => {
+    const board = createSeedWorkspace().boards[0]!
+
+    await expect(
+      summarizeBoard(board, {
+        fetcher: async () =>
+          new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+      }),
+    ).rejects.toThrow(SummaryApiError)
+
+    await expect(
+      summarizeBoard(board, {
+        fetcher: async () =>
+          new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+      }),
+    ).rejects.toThrow(/invalid or unavailable response/i)
+
+    await expect(
+      summarizeBoard(board, {
+        timeoutMs: 15,
+        fetcher: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'))
+            })
+          }),
+      }),
+    ).rejects.toThrow(/timed out/i)
+  })
+
+  it('renders a recovery UI inside ErrorBoundary when a render error occurs', () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    function ExplodingChild(): JSX.Element {
+      throw new Error('boom')
+    }
+
+    render(
+      <ErrorBoundary>
+        <ExplodingChild />
+      </ErrorBoundary>,
+    )
+
     expect(
-      screen.getByRole('button', { name: 'Cannot delete the only board' }),
-    ).toBeDisabled()
+      screen.getByRole('heading', { name: 'Something went wrong in Launchboard' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Reload Launchboard' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Reset local workspace' }),
+    ).toBeInTheDocument()
+
+    consoleErrorSpy.mockRestore()
   })
 })

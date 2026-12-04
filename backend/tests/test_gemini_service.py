@@ -14,11 +14,13 @@ from app.config import DEFAULT_GEMINI_MODEL, Settings
 from app.gemini_service import (
     GeminiBoardSummarizer,
     InvalidProviderResponseError,
+    ProviderAuthError,
+    ProviderModelError,
     ProviderQuotaError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
-from app.schemas import BoardInput, calculate_counts
+from app.schemas import BoardInput, GeminiSummaryPayload, calculate_counts
 
 
 def _sample_board() -> BoardInput:
@@ -127,3 +129,57 @@ def test_unexpected_provider_error_never_logs_key_or_board_contents(caplog):
     assert "Secret card text" not in exc_info.value.detail
     assert "super-secret-gemini-key" not in caplog.text
     assert "Secret card text" not in caplog.text
+
+
+def test_gemini_empty_summary_for_non_empty_board_raises_invalid_response():
+    class EmptyModels:
+        def generate_content(self, **_kwargs):
+            return SimpleNamespace(
+                parsed=GeminiSummaryPayload(completed=[], in_progress=[], next_steps=[])
+            )
+
+    summarizer = GeminiBoardSummarizer(
+        settings=_settings(),
+        client_factory=lambda _k, _t: SimpleNamespace(models=EmptyModels()),
+    )
+    board = _sample_board()
+
+    with pytest.raises(InvalidProviderResponseError):
+        asyncio.run(summarizer.summarize(board, calculate_counts(board)))
+
+
+def test_gemini_auth_and_model_errors_map_cleanly():
+    class AuthErrorModels:
+        def generate_content(self, **_kwargs):
+            raise genai_errors.APIError(
+                403,
+                {"error": {"message": "Forbidden", "status": "PERMISSION_DENIED"}},
+                None,
+            )
+
+    class ModelErrorModels:
+        def generate_content(self, **_kwargs):
+            raise genai_errors.APIError(
+                404,
+                {"error": {"message": "Model not found", "status": "NOT_FOUND"}},
+                None,
+            )
+
+    board = _sample_board()
+    counts = calculate_counts(board)
+
+    with pytest.raises(ProviderAuthError):
+        asyncio.run(
+            GeminiBoardSummarizer(
+                settings=_settings(),
+                client_factory=lambda _k, _t: SimpleNamespace(models=AuthErrorModels()),
+            ).summarize(board, counts)
+        )
+
+    with pytest.raises(ProviderModelError):
+        asyncio.run(
+            GeminiBoardSummarizer(
+                settings=_settings(),
+                client_factory=lambda _k, _t: SimpleNamespace(models=ModelErrorModels()),
+            ).summarize(board, counts)
+        )

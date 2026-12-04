@@ -19,25 +19,19 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core'
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
-import {
-  AlertTriangle,
-  Menu,
-  Pencil,
-  Plus,
-  Sparkles,
-  Trash2,
-} from 'lucide-react'
+import { AlertTriangle, Plus } from 'lucide-react'
 import { summarizeBoard } from './api/summary'
 import {
   AddListModal,
   DeleteBoardModal,
   RenameBoardModal,
 } from './components/BoardAndListDialogs'
+import { BoardHeader } from './components/BoardHeader'
 import { CardEditorModal } from './components/CardEditorModal'
 import { KanbanCardBody } from './components/KanbanCard'
 import { KanbanColumn } from './components/KanbanColumn'
-import { Sidebar } from './components/Sidebar'
-import { SummaryPanel, type SummaryPanelState } from './components/SummaryPanel'
+import { Sidebar, type PersistenceStatus } from './components/Sidebar'
+import { SummaryDrawer, type SummaryPanelState } from './components/SummaryPanel'
 import {
   computeBoardCounts,
   workspaceReducer,
@@ -127,23 +121,24 @@ export function App() {
   const [storageWarning, setStorageWarning] = useState<string | null>(
     initialLoad.notice,
   )
-  const hasHydratedWriteRef = useRef(false)
+  const [persistenceStatus, setPersistenceStatus] =
+    useState<PersistenceStatus>(
+      initialLoad.storageAvailable ? 'pending' : 'error',
+    )
 
   useEffect(() => {
-    if (!hasHydratedWriteRef.current) {
-      hasHydratedWriteRef.current = true
-      return
-    }
+    // Runs only after initialLoad has restored any saved state.
     const result = saveWorkspaceToStorage(workspace)
-    if (!result.ok) {
+    if (result.ok) {
+      setPersistenceStatus('saved')
+      setStorageWarning((prev) =>
+        prev && prev.includes('could not be saved') ? null : prev,
+      )
+    } else {
+      setPersistenceStatus('error')
       setStorageWarning(result.error)
-    } else if (
-      storageWarning &&
-      storageWarning.includes('could not be saved')
-    ) {
-      setStorageWarning(null)
     }
-  }, [workspace, storageWarning])
+  }, [workspace])
 
   const activeBoard = useMemo(
     () =>
@@ -166,6 +161,8 @@ export function App() {
   const [deleteBoardOpen, setDeleteBoardOpen] = useState(false)
   const [addListOpen, setAddListOpen] = useState(false)
   const [editingCardId, setEditingCardId] = useState<string | null>(null)
+  const [summaryDrawerOpen, setSummaryDrawerOpen] = useState(false)
+  const summarizeButtonRef = useRef<HTMLButtonElement>(null)
 
   const editingLocation = useMemo(
     () =>
@@ -250,6 +247,17 @@ export function App() {
       }
     }
   }, [activeBoard])
+
+  const handleOpenAndSummarize = useCallback(() => {
+    setSummaryDrawerOpen(true)
+    if (
+      currentSummaryState.status === 'idle' ||
+      currentSummaryState.status === 'error' ||
+      (currentSummaryState.status === 'success' && currentSummaryState.outdated)
+    ) {
+      void handleSummarizeBoard()
+    }
+  }, [currentSummaryState, handleSummarizeBoard])
 
   // Drag and drop state
   const [activeDragCardId, setActiveDragCardId] = useState<string | null>(null)
@@ -344,24 +352,23 @@ export function App() {
     }
   }
 
-  const handleDeleteBoard = useCallback(
-    (boardId: string) => {
-      summaryControllersRef.current[boardId]?.abort()
-      delete summaryControllersRef.current[boardId]
-      delete inFlightSignatureRef.current[boardId]
-      setSummaryMap((prev) => {
-        if (!(boardId in prev)) return prev
-        const next = { ...prev }
-        delete next[boardId]
-        return next
-      })
-      setEditingCardId(null)
-      dispatch({ type: 'DELETE_BOARD', boardId })
-    },
-    [],
-  )
+  const handleDeleteBoard = useCallback((boardId: string) => {
+    summaryControllersRef.current[boardId]?.abort()
+    delete summaryControllersRef.current[boardId]
+    delete inFlightSignatureRef.current[boardId]
+    setSummaryMap((prev) => {
+      if (!(boardId in prev)) return prev
+      const next = { ...prev }
+      delete next[boardId]
+      return next
+    })
+    setEditingCardId(null)
+    setSummaryDrawerOpen(false)
+    dispatch({ type: 'DELETE_BOARD', boardId })
+  }, [])
 
   const canDeleteBoard = workspace.boards.length > 1
+  const fluidDesktopColumns = activeBoard.lists.length <= 3
 
   return (
     <div className="flex min-h-screen bg-[#F5F7F3] text-[#172720]">
@@ -372,91 +379,27 @@ export function App() {
         onCreateBoard={(name) => dispatch({ type: 'CREATE_BOARD', name })}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
+        persistenceStatus={persistenceStatus}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="border-b border-[#DCE4DB] bg-white px-4 py-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setMobileSidebarOpen(true)}
-                aria-label="Open board navigation"
-                className="rounded-xl border border-[#DCE4DB] p-2 text-[#172720] hover:bg-[#EDF1EC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F] lg:hidden"
-              >
-                <Menu className="h-4 w-4" aria-hidden="true" />
-              </button>
-
-              <div className="flex min-w-0 items-center gap-2">
-                <h1 className="truncate text-xl font-semibold tracking-tight text-[#172720]">
-                  {activeBoard.name}
-                </h1>
-                <button
-                  type="button"
-                  onClick={() => setRenameBoardOpen(true)}
-                  aria-label={`Rename ${activeBoard.name} board`}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs font-medium text-[#52645A] transition-colors hover:border-[#DCE4DB] hover:bg-[#F5F7F3] hover:text-[#172720] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F]"
-                >
-                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Rename</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canDeleteBoard}
-                  onClick={() => setDeleteBoardOpen(true)}
-                  title={
-                    canDeleteBoard
-                      ? `Delete ${activeBoard.name} board`
-                      : 'At least one board is required'
-                  }
-                  aria-label={
-                    canDeleteBoard
-                      ? `Delete ${activeBoard.name} board`
-                      : `Cannot delete the only board`
-                  }
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8A302D] ${
-                    canDeleteBoard
-                      ? 'text-[#52645A] hover:border-[#F0C8C6] hover:bg-[#FDF4F4] hover:text-[#8A302D]'
-                      : 'cursor-not-allowed text-[#A8B6AD]'
-                  }`}
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Delete</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setAddListOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE4DB] bg-white px-3.5 py-2 text-sm font-medium text-[#172720] transition-colors hover:bg-[#EDF1EC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F]"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>Add list</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleSummarizeBoard()}
-                disabled={currentSummaryState.status === 'loading'}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#24624F] px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-[#1D5141] disabled:cursor-not-allowed disabled:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F] focus-visible:ring-offset-2"
-              >
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {currentSummaryState.status === 'loading'
-                    ? 'Summarizing...'
-                    : 'Summarize board'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </header>
+      <div className="flex min-w-0 flex-1 flex-col p-4 sm:p-6">
+        <BoardHeader
+          boardName={activeBoard.name}
+          counts={liveCounts}
+          canDeleteBoard={canDeleteBoard}
+          isSummarizing={currentSummaryState.status === 'loading'}
+          summarizeButtonRef={summarizeButtonRef}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onOpenRenameBoard={() => setRenameBoardOpen(true)}
+          onOpenDeleteBoard={() => setDeleteBoardOpen(true)}
+          onOpenAddList={() => setAddListOpen(true)}
+          onSummarizeBoard={handleOpenAndSummarize}
+        />
 
         {storageWarning ? (
           <div
             role="alert"
-            className="mx-4 mt-4 flex items-center justify-between gap-3 rounded-xl border border-[#EFE0BC] bg-[#F9EBCB] px-4 py-2.5 text-sm text-[#704B0D] sm:mx-6"
+            className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-[#EFE0BC] bg-[#F9EBCB] px-4 py-2.5 text-sm text-[#704B0D]"
           >
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -472,77 +415,97 @@ export function App() {
           </div>
         ) : null}
 
-        <main className="flex flex-1 flex-col gap-6 p-4 sm:p-6 lg:flex-row lg:items-start">
-          <div className="board-scroll min-w-0 flex-1 overflow-x-auto pb-3">
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCorners}
-              onDragStart={handleDragStart}
-              onDragOver={handleDragOver}
-              onDragEnd={handleDragEnd}
-              onDragCancel={handleDragCancel}
-            >
-              <div className="flex items-start gap-4">
-                {activeBoard.lists.map((list) => (
-                  <KanbanColumn
-                    key={list.id}
-                    list={list}
-                    isDraggingAnyCard={activeDragCardId !== null}
-                    onAddCard={(listId, payload) =>
-                      dispatch({
-                        type: 'ADD_CARD',
-                        boardId: activeBoard.id,
-                        listId,
-                        ...payload,
-                      })
-                    }
-                    onOpenCard={(card) => setEditingCardId(card.id)}
-                    onRenameList={(listId, name) =>
-                      dispatch({
-                        type: 'RENAME_LIST',
-                        boardId: activeBoard.id,
-                        listId,
-                        name,
-                      })
-                    }
-                    onDeleteList={(listId) =>
-                      dispatch({
-                        type: 'DELETE_LIST',
-                        boardId: activeBoard.id,
-                        listId,
-                      })
-                    }
-                  />
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() => setAddListOpen(true)}
-                  className="flex w-[280px] shrink-0 items-center justify-center gap-2 rounded-xl border border-dashed border-[#C7D3C7] bg-[#EDF1EC]/65 px-4 py-6 text-sm font-medium text-[#52645A] transition-colors hover:border-[#24624F] hover:bg-[#EDF1EC] hover:text-[#172720] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F]"
+        <main className="mt-5 flex min-w-0 flex-1 flex-col">
+          {activeBoard.lists.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[#DCE4DB] bg-white/70 p-10 text-center">
+              <p className="text-sm font-medium text-[#172720]">
+                This board has no lists yet.
+              </p>
+              <p className="mt-1 text-xs text-[#52645A]">
+                Add a column to start organizing cards.
+              </p>
+              <button
+                type="button"
+                onClick={() => setAddListOpen(true)}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#24624F] px-4 py-2 text-sm font-medium text-white hover:bg-[#1D5141] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#24624F]"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Add list</span>
+              </button>
+            </div>
+          ) : (
+            <div className="board-scroll min-w-0 flex-1 overflow-x-auto pb-4">
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCorners}
+                onDragStart={handleDragStart}
+                onDragOver={handleDragOver}
+                onDragEnd={handleDragEnd}
+                onDragCancel={handleDragCancel}
+              >
+                <div
+                  className={
+                    fluidDesktopColumns
+                      ? 'flex items-start gap-4 md:grid md:grid-cols-3'
+                      : 'flex items-start gap-4'
+                  }
                 >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Add another list</span>
-                </button>
-              </div>
+                  {activeBoard.lists.map((list) => (
+                    <KanbanColumn
+                      key={list.id}
+                      list={list}
+                      fluidDesktop={fluidDesktopColumns}
+                      isDraggingAnyCard={activeDragCardId !== null}
+                      onAddCard={(listId, payload) =>
+                        dispatch({
+                          type: 'ADD_CARD',
+                          boardId: activeBoard.id,
+                          listId,
+                          ...payload,
+                        })
+                      }
+                      onOpenCard={(card) => setEditingCardId(card.id)}
+                      onRenameList={(listId, name) =>
+                        dispatch({
+                          type: 'RENAME_LIST',
+                          boardId: activeBoard.id,
+                          listId,
+                          name,
+                        })
+                      }
+                      onDeleteList={(listId) =>
+                        dispatch({
+                          type: 'DELETE_LIST',
+                          boardId: activeBoard.id,
+                          listId,
+                        })
+                      }
+                    />
+                  ))}
+                </div>
 
-              <DragOverlay>
-                {activeDragCard ? (
-                  <div className="w-[268px]">
-                    <KanbanCardBody card={activeDragCard} isOverlay />
-                  </div>
-                ) : null}
-              </DragOverlay>
-            </DndContext>
-          </div>
-
-          <SummaryPanel
-            boardName={activeBoard.name}
-            liveCounts={liveCounts}
-            state={currentSummaryState}
-            onGenerate={() => void handleSummarizeBoard()}
-          />
+                <DragOverlay>
+                  {activeDragCard ? (
+                    <div className="w-[268px]">
+                      <KanbanCardBody card={activeDragCard} isOverlay />
+                    </div>
+                  ) : null}
+                </DragOverlay>
+              </DndContext>
+            </div>
+          )}
         </main>
       </div>
+
+      <SummaryDrawer
+        open={summaryDrawerOpen}
+        boardName={activeBoard.name}
+        liveCounts={liveCounts}
+        state={currentSummaryState}
+        returnFocusRef={summarizeButtonRef}
+        onClose={() => setSummaryDrawerOpen(false)}
+        onGenerate={() => void handleSummarizeBoard()}
+      />
 
       <CardEditorModal
         card={editingLocation?.card ?? null}
