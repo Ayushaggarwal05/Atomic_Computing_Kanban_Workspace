@@ -655,4 +655,31 @@ describe('Launchboard workspace', () => {
     )
     await Promise.resolve()
   })
+
+  it('invokes fetch without binding `this` to an options object (avoids Illegal invocation)', async () => {
+    const board = createSeedWorkspace().boards[0]!
+    function strictFetch(this: unknown): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError(
+          "Failed to execute 'fetch' on 'Window': Illegal invocation",
+        )
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            counts: { total: 4, todo: 1, in_progress: 2, done: 1 },
+            completed: ['Approved homepage copy'],
+            in_progress: ['Building pricing section'],
+            next_steps: ['Review mobile navigation'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    }
+
+    const result = await summarizeBoard(board, {
+      fetcher: strictFetch as typeof fetch,
+    })
+    expect(result.counts.total).toBe(4)
+  })
 })

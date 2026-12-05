@@ -84,7 +84,8 @@ export function warmUpSummaryService(options?: {
   fetcher?: typeof fetch
   baseUrl?: string
 }): void {
-  const fetcher = options?.fetcher ?? fetch
+  const fetcher: typeof fetch =
+    options?.fetcher ?? ((input, init) => fetch(input, init))
   const baseUrl = (options?.baseUrl ?? getApiBaseUrl()).replace(/\/+$/, '')
   void Promise.resolve(fetcher(`${baseUrl}/health`, { cache: 'no-store' })).catch(
     () => {
@@ -141,7 +142,8 @@ async function runSummaryAttempt(
 
   let response: Response
   try {
-    response = await options.fetcher(`${options.baseUrl}/api/summary`, {
+    const fetchFn = options.fetcher
+    response = await fetchFn(`${options.baseUrl}/api/summary`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
@@ -209,7 +211,8 @@ export async function summarizeBoard(
     onRetry?: (attempt: number, maxAttempts: number) => void
   },
 ): Promise<SummaryResponse> {
-  const fetcher = options?.fetcher ?? fetch
+  const fetcher: typeof fetch =
+    options?.fetcher ?? ((input, init) => fetch(input, init))
   const baseUrl = (options?.baseUrl ?? getApiBaseUrl()).replace(/\/+$/, '')
   const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES
