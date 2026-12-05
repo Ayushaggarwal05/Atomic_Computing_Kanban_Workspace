@@ -4,7 +4,51 @@ import type {
   SummaryResponse,
 } from '../types/workspace'
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 25_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 45_000
+const DEFAULT_MAX_RETRIES = 1
+const DEFAULT_RETRY_DELAY_MS = 1200
+
+const NON_RETRYABLE_CODES = new Set([
+  'missing_configuration',
+  'provider_auth_error',
+  'provider_model_unavailable',
+  'provider_quota_exceeded',
+  'board_too_large',
+  'payload_too_large',
+  'validation_error',
+  'invalid_json',
+])
+
+function isRetryableSummaryError(error: SummaryApiError): boolean {
+  if (NON_RETRYABLE_CODES.has(error.code)) {
+    return false
+  }
+  return (
+    error.status === 0 ||
+    error.status === 502 ||
+    error.status === 503 ||
+    error.status === 504
+  )
+}
+
+function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 const FALLBACK_STATUS_MESSAGES: Record<number, string> = {
   413: 'This board is too large to summarize at once. Try shortening long descriptions or splitting cards across boards.',
@@ -36,6 +80,19 @@ export function getApiBaseUrl(): string {
   return 'http://localhost:8000'
 }
 
+export function warmUpSummaryService(options?: {
+  fetcher?: typeof fetch
+  baseUrl?: string
+}): void {
+  const fetcher = options?.fetcher ?? fetch
+  const baseUrl = (options?.baseUrl ?? getApiBaseUrl()).replace(/\/+$/, '')
+  void Promise.resolve(fetcher(`${baseUrl}/health`, { cache: 'no-store' })).catch(
+    () => {
+      // Best-effort background wake-up for sleeping free-tier hosts.
+    },
+  )
+}
+
 function isSummaryResponse(value: unknown): value is SummaryResponse {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Record<string, unknown>
@@ -57,46 +114,24 @@ function isSummaryResponse(value: unknown): value is SummaryResponse {
   )
 }
 
-export async function summarizeBoard(
-  board: Board,
-  options?: {
+async function runSummaryAttempt(
+  requestBody: unknown,
+  options: {
+    fetcher: typeof fetch
+    baseUrl: string
+    timeoutMs: number
     signal?: AbortSignal
-    fetcher?: typeof fetch
-    baseUrl?: string
-    timeoutMs?: number
   },
 ): Promise<SummaryResponse> {
-  const fetcher = options?.fetcher ?? fetch
-  const baseUrl = (options?.baseUrl ?? getApiBaseUrl()).replace(/\/+$/, '')
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-
-  const requestBody = {
-    board: {
-      id: board.id,
-      name: board.name,
-      lists: board.lists.map((list) => ({
-        id: list.id,
-        name: list.name,
-        status: list.status,
-        cards: list.cards.map((card) => ({
-          id: card.id,
-          title: card.title,
-          description: card.description ?? null,
-          priority: card.priority ?? null,
-        })),
-      })),
-    },
-  }
-
   const timeoutController = new AbortController()
   let timedOut = false
   const timeoutId = window.setTimeout(() => {
     timedOut = true
     timeoutController.abort()
-  }, timeoutMs)
+  }, options.timeoutMs)
 
   const handleExternalAbort = () => timeoutController.abort()
-  if (options?.signal) {
+  if (options.signal) {
     if (options.signal.aborted) {
       window.clearTimeout(timeoutId)
       throw new DOMException('Aborted', 'AbortError')
@@ -106,7 +141,7 @@ export async function summarizeBoard(
 
   let response: Response
   try {
-    response = await fetcher(`${baseUrl}/api/summary`, {
+    response = await options.fetcher(`${options.baseUrl}/api/summary`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
@@ -120,7 +155,7 @@ export async function summarizeBoard(
       )
     }
     if (
-      options?.signal?.aborted ||
+      options.signal?.aborted ||
       (error instanceof DOMException && error.name === 'AbortError')
     ) {
       throw error
@@ -131,7 +166,7 @@ export async function summarizeBoard(
     )
   } finally {
     window.clearTimeout(timeoutId)
-    options?.signal?.removeEventListener('abort', handleExternalAbort)
+    options.signal?.removeEventListener('abort', handleExternalAbort)
   }
 
   let payload: unknown = null
@@ -160,4 +195,71 @@ export async function summarizeBoard(
   }
 
   return payload
+}
+
+export async function summarizeBoard(
+  board: Board,
+  options?: {
+    signal?: AbortSignal
+    fetcher?: typeof fetch
+    baseUrl?: string
+    timeoutMs?: number
+    maxRetries?: number
+    retryDelayMs?: number
+    onRetry?: (attempt: number, maxAttempts: number) => void
+  },
+): Promise<SummaryResponse> {
+  const fetcher = options?.fetcher ?? fetch
+  const baseUrl = (options?.baseUrl ?? getApiBaseUrl()).replace(/\/+$/, '')
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES
+  const retryDelayMs = options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
+  const maxAttempts = 1 + Math.max(0, maxRetries)
+
+  const requestBody = {
+    board: {
+      id: board.id,
+      name: board.name,
+      lists: board.lists.map((list) => ({
+        id: list.id,
+        name: list.name,
+        status: list.status,
+        cards: list.cards.map((card) => ({
+          id: card.id,
+          title: card.title,
+          description: card.description ?? null,
+          priority: card.priority ?? null,
+        })),
+      })),
+    },
+  }
+
+  let lastError: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await runSummaryAttempt(requestBody, {
+        fetcher,
+        baseUrl,
+        timeoutMs,
+        signal: options?.signal,
+      })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw error
+      }
+      lastError = error
+      const canRetry =
+        attempt < maxAttempts &&
+        error instanceof SummaryApiError &&
+        isRetryableSummaryError(error)
+      if (!canRetry) {
+        throw error
+      }
+      const nextAttempt = attempt + 1
+      options?.onRetry?.(nextAttempt, maxAttempts)
+      await waitWithSignal(retryDelayMs, options?.signal)
+    }
+  }
+
+  throw lastError
 }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,7 +12,7 @@ import type { SummaryCounts, SummaryResponse } from '../types/workspace'
 
 export type SummaryPanelState =
   | { status: 'idle' }
-  | { status: 'loading' }
+  | { status: 'loading'; retryAttempt?: number; maxAttempts?: number }
   | { status: 'success'; data: SummaryResponse; outdated: boolean }
   | { status: 'error'; message: string }
 
@@ -101,6 +101,18 @@ export function SummaryDrawer({
   const drawerRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const wasOpenRef = useRef(false)
+  const [showWakeHint, setShowWakeHint] = useState(false)
+
+  useEffect(() => {
+    if (state.status !== 'loading') {
+      setShowWakeHint(false)
+      return
+    }
+    const hintTimer = window.setTimeout(() => {
+      setShowWakeHint(true)
+    }, 4000)
+    return () => window.clearTimeout(hintTimer)
+  }, [state.status])
 
   useEffect(() => {
     if (open) {
@@ -238,8 +250,26 @@ export function SummaryDrawer({
             <div role="status" aria-live="polite" className="space-y-3">
               <div className="flex items-center gap-2 text-sm font-medium text-[#24624F]">
                 <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>Summarizing board cards...</span>
+                <span>
+                  {state.retryAttempt && state.retryAttempt > 1
+                    ? 'Still working — retrying automatically...'
+                    : showWakeHint
+                      ? 'Still processing — waking up server...'
+                      : 'Summarizing board cards...'}
+                </span>
               </div>
+              {state.retryAttempt && state.retryAttempt > 1 ? (
+                <p className="rounded-lg border border-[#EFE0BC] bg-[#F9EBCB]/60 px-3 py-2 text-xs leading-relaxed text-[#704B0D]">
+                  The server took longer than expected, so we&apos;re trying one
+                  more time automatically (attempt {state.retryAttempt} of{' '}
+                  {state.maxAttempts ?? 2}).
+                </p>
+              ) : showWakeHint ? (
+                <p className="text-xs leading-relaxed text-[#52645A]">
+                  Waking up the summary server if it was asleep — we&apos;ll
+                  retry automatically if needed.
+                </p>
+              ) : null}
               <div className="space-y-2">
                 <div className="h-12 animate-pulse rounded-lg bg-[#EDF1EC]" />
                 <div className="h-12 animate-pulse rounded-lg bg-[#EDF1EC]" />

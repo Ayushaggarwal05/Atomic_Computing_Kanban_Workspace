@@ -20,7 +20,7 @@ import {
 } from '@dnd-kit/core'
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { AlertTriangle, Plus } from 'lucide-react'
-import { summarizeBoard } from './api/summary'
+import { summarizeBoard, warmUpSummaryService } from './api/summary'
 import {
   AddListModal,
   DeleteBoardModal,
@@ -50,7 +50,7 @@ import {
 
 type StoredSummaryEntry =
   | { status: 'idle' }
-  | { status: 'loading' }
+  | { status: 'loading'; retryAttempt?: number; maxAttempts?: number }
   | { status: 'success'; data: SummaryResponse; signature: string }
   | { status: 'error'; message: string }
 
@@ -177,6 +177,9 @@ export function App() {
   const inFlightSignatureRef = useRef<Record<string, string>>({})
 
   useEffect(() => {
+    if (import.meta.env.MODE !== 'test') {
+      warmUpSummaryService()
+    }
     const controllers = summaryControllersRef.current
     return () => {
       Object.values(controllers).forEach((controller) => controller.abort())
@@ -186,7 +189,13 @@ export function App() {
   const currentSummaryState: SummaryPanelState = useMemo(() => {
     const entry = summaryMap[activeBoard.id]
     if (!entry || entry.status === 'idle') return { status: 'idle' }
-    if (entry.status === 'loading') return { status: 'loading' }
+    if (entry.status === 'loading') {
+      return {
+        status: 'loading',
+        retryAttempt: entry.retryAttempt,
+        maxAttempts: entry.maxAttempts,
+      }
+    }
     if (entry.status === 'error') {
       return { status: 'error', message: entry.message }
     }
@@ -218,6 +227,17 @@ export function App() {
     try {
       const data = await summarizeBoard(targetBoard, {
         signal: controller.signal,
+        onRetry: (attempt, maxAttempts) => {
+          if (controller.signal.aborted) return
+          setSummaryMap((prev) => ({
+            ...prev,
+            [targetBoard.id]: {
+              status: 'loading',
+              retryAttempt: attempt,
+              maxAttempts,
+            },
+          }))
+        },
       })
       if (controller.signal.aborted) return
       setSummaryMap((prev) => ({

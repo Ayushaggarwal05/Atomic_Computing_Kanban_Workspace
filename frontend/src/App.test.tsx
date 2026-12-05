@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { SummaryApiError, summarizeBoard } from './api/summary'
+import { SummaryApiError, summarizeBoard, warmUpSummaryService } from './api/summary'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { SummaryDrawer } from './components/SummaryPanel'
 import { createSeedWorkspace } from './data/seed'
@@ -541,6 +541,7 @@ describe('Launchboard workspace', () => {
 
     await expect(
       summarizeBoard(board, {
+        maxRetries: 0,
         fetcher: async () =>
           new Response('<html>502 Bad Gateway</html>', { status: 502 }),
       }),
@@ -548,6 +549,7 @@ describe('Launchboard workspace', () => {
 
     await expect(
       summarizeBoard(board, {
+        maxRetries: 0,
         fetcher: async () =>
           new Response('<html>502 Bad Gateway</html>', { status: 502 }),
       }),
@@ -555,6 +557,7 @@ describe('Launchboard workspace', () => {
 
     await expect(
       summarizeBoard(board, {
+        maxRetries: 0,
         timeoutMs: 15,
         fetcher: (_url, init) =>
           new Promise((_resolve, reject) => {
@@ -564,6 +567,52 @@ describe('Launchboard workspace', () => {
           }),
       }),
     ).rejects.toThrow(/timed out/i)
+  })
+
+  it('automatically retries once on transient cold-start errors and updates loading message', async () => {
+    const board = createSeedWorkspace().boards[0]!
+    const onRetry = vi.fn()
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('<html>502</html>', { status: 502 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            counts: { total: 4, todo: 1, in_progress: 2, done: 1 },
+            completed: ['Approved homepage copy'],
+            in_progress: ['Building pricing and contact form'],
+            next_steps: ['Review mobile navigation'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+
+    const result = await summarizeBoard(board, {
+      fetcher,
+      retryDelayMs: 10,
+      onRetry,
+    })
+
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(onRetry).toHaveBeenCalledWith(2, 2)
+    expect(result.completed).toEqual(['Approved homepage copy'])
+
+    render(
+      <SummaryDrawer
+        open
+        boardName="Website Launch"
+        liveCounts={{ total: 4, todo: 1, in_progress: 2, done: 1 }}
+        state={{ status: 'loading', retryAttempt: 2, maxAttempts: 2 }}
+        returnFocusRef={{ current: null }}
+        onClose={vi.fn()}
+        onGenerate={vi.fn()}
+      />,
+    )
+
+    expect(
+      screen.getByText('Still working — retrying automatically...'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/attempt 2 of 2/i)).toBeInTheDocument()
   })
 
   it('renders a recovery UI inside ErrorBoundary when a render error occurs', () => {
@@ -592,5 +641,18 @@ describe('Launchboard workspace', () => {
     ).toBeInTheDocument()
 
     consoleErrorSpy.mockRestore()
+  })
+
+  it('silently warms up the summary service health endpoint without throwing on error', async () => {
+    const fetcher = vi.fn().mockRejectedValueOnce(new Error('offline'))
+    warmUpSummaryService({
+      fetcher,
+      baseUrl: 'https://atomic-comp-backend.onrender.com/',
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://atomic-comp-backend.onrender.com/health',
+      { cache: 'no-store' },
+    )
+    await Promise.resolve()
   })
 })
